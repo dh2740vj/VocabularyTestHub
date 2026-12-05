@@ -174,10 +174,10 @@ function fbStore() {
   firebase.initializeApp(CONFIG.FIREBASE);
   const db = firebase.database();
   return {
-    sub(top, cb) { db.ref(top).on('value', s => cb(s.val() || {}), e => { storeError = '저장소를 읽지 못했습니다. Firebase 규칙(읽기/쓰기 허용)을 확인해 주세요.'; render(); }); },
-    subWhere(top, field, value, cb) {
+    sub(top, cb, onErr) { db.ref(top).on('value', s => cb(s.val() || {}), e => { if (onErr) return onErr(e); storeError = '저장소를 읽지 못했습니다 (' + top + '). Firebase 규칙에서 이 경로의 읽기 권한을 확인해 주세요.'; render(); }); },
+    subWhere(top, field, value, cb, onErr) { // onErr 가 있으면 읽기 실패를 화면 오류로 띄우지 않음 (없어도 되는 데이터용)
       const q = db.ref(top).orderByChild(field).equalTo(value);
-      const h = q.on('value', s => cb(s.val() || {}), e => { storeError = '저장소를 읽지 못했습니다. Firebase 규칙(읽기/쓰기 허용)을 확인해 주세요.'; render(); });
+      const h = q.on('value', s => cb(s.val() || {}), e => { if (onErr) return onErr(e); storeError = '저장소를 읽지 못했습니다 (' + top + '). Firebase 규칙에서 이 경로의 읽기 권한을 확인해 주세요.'; render(); });
       return () => q.off('value', h);
     },
     set: (top, id, val) => db.ref(top + '/' + id).set(val),
@@ -746,7 +746,7 @@ function drawNotes() {
   const notes = buildNotes(S.records), codes = Object.keys(notes).filter(c => Object.values(notes[c]).some(n => Object.keys(n).length)).sort();
   if (!codes.length) { box.innerHTML = '<div class="bg-white rounded-[2rem] shadow-xl p-12 text-center text-gray-400 text-sm font-bold">아직 오답노트에 쌓인 문제가 없습니다.</div>'; return; }
   const btn = (act, code, id, label, cls) => `<button data-act="${act}" data-code="${esc(code)}" data-id="${esc(id || '')}" class="px-3 py-1.5 rounded-xl text-xs font-bold ${cls}">${label}</button>`;
-  box.innerHTML = `<p class="text-xs text-gray-400 font-bold mb-4 px-1">틀린 문제는 테스트별 오답노트에 쌓이고, 다시 풀어서 ${NOTE_PASS}번 연속 맞히면 빠집니다. '재시험 열기'를 해야 학생 화면에 재시험이 나타나고, 오답이 모두 빠지면 자동으로 닫힙니다. 필요 없는 문제는 '삭제'·'지우기'로 뺄 수 있고, 지운 뒤에 다시 틀리면 다시 쌓입니다.</p>` +
+  box.innerHTML = (S.noteClearDenied ? `<div class="bg-amber-50 text-amber-700 text-xs font-bold px-4 py-3 rounded-2xl mb-4">오답 '삭제'·'지우기'를 쓰려면 Firebase 규칙에 noteClear 경로를 추가해야 합니다. 지금은 지운 내용이 저장되지 않습니다.</div>` : '') + `<p class="text-xs text-gray-400 font-bold mb-4 px-1">틀린 문제는 테스트별 오답노트에 쌓이고, 다시 풀어서 ${NOTE_PASS}번 연속 맞히면 빠집니다. '재시험 열기'를 해야 학생 화면에 재시험이 나타나고, 오답이 모두 빠지면 자동으로 닫힙니다. 필요 없는 문제는 '삭제'·'지우기'로 뺄 수 있고, 지운 뒤에 다시 틀리면 다시 쌓입니다.</p>` +
   codes.map(code => {
     const tests = Object.keys(notes[code]).filter(id => Object.keys(notes[code][id]).length).map(id => ({ id, t: getTest(id), entries: Object.values(notes[code][id]) })).sort((a, b) => b.entries.length - a.entries.length);
     const total = tests.reduce((s, x) => s + x.entries.length, 0), anyClosed = tests.some(x => x.t && !S.retestOpen[openKey(code, x.id)]);
@@ -768,6 +768,7 @@ function drawNotes() {
     </div>`;
   }).join('');
 }
+const clearFail = e => toast(/permission/i.test(String((e && (e.code || e.message)) || '')) ? 'Firebase 규칙에서 noteClear 경로 쓰기를 허용해 주세요' : '저장에 실패했습니다');
 function clearNotes(code, testId, qs) { // qs 없으면 그 테스트 오답 전체
   const key = openKey(code, testId), old = S.noteClear[key] || {}, entries = (buildNotes(S.records)[code] || {})[testId] || {};
   const now = Date.now(), lastOf = q => (entries[q] && entries[q].lastAt) || 0, rec = { code, testId, all: old.all || 0, items: Object.assign({}, old.items || {}) };
@@ -1140,7 +1141,8 @@ function subRecords() {
   store.sub('records', v => { S.records = v; S.loaded.records = true; if (S.view === 'teacher') { drawRecords(); drawStudents(); drawDetail(); if (S.tTab === 'notes') drawNotes(); } else if (S.view === 'parent') render(); });
   store.sub('mockExams', v => { S.mock = v; if (S.view === 'teacher' && S.tTab === 'mock') { drawMList(); if (S.mEntry && !S.mock[S.mEntry.examId]) drawMEntry(); } });
   store.sub('retestOpen', v => { S.retestOpen = v; if (S.view === 'teacher' && S.tTab === 'notes') drawNotes(); });
-  store.sub('noteClear', v => { S.noteClear = v; if (S.view === 'teacher' && S.tTab === 'notes') drawNotes(); });
+  store.sub('noteClear', v => { S.noteClear = v; S.noteClearDenied = false; if (S.view === 'teacher' && S.tTab === 'notes') drawNotes(); },
+    () => { S.noteClear = {}; S.noteClearDenied = true; if (S.view === 'teacher' && S.tTab === 'notes') drawNotes(); });
   store.sub('mockResults', v => { S.mockRes = v; if (S.view === 'teacher' && S.tTab === 'mock') drawMList(); else if (S.view === 'parent') render(); });
 }
 function goTeacher() { S.view = 'teacher'; subRecords(); render(); }
@@ -1151,7 +1153,7 @@ function goStudent() { // 학생은 자기 기록과 열린 재시험만 받음
   studentUnsubs = [
     store.subWhere('records', 'code', code, v => { S.myRecords = v; if (S.view === 'home') render(); }),
     store.subWhere('retestOpen', 'code', code, v => { S.myOpen = v; if (S.view === 'home') render(); }),
-    store.subWhere('noteClear', 'code', code, v => { S.myClear = v; if (S.view === 'home') render(); })
+    store.subWhere('noteClear', 'code', code, v => { S.myClear = v; if (S.view === 'home') render(); }, () => { S.myClear = {}; })
   ];
   S.view = 'home'; render();
 }
@@ -1241,12 +1243,12 @@ document.addEventListener('click', e => {
     case 'closeRetest': setRetest(b.dataset.code, [id], false); break;
     case 'openAllRetest': case 'closeAllRetest': { const code = b.dataset.code, n = buildNotes(S.records)[code] || {};
       setRetest(code, Object.keys(n).filter(tid => Object.keys(n[tid]).length && getTest(tid)), act === 'openAllRetest'); break; }
-    case 'clearNoteItem': clearNotes(b.dataset.code, id, [b.dataset.q]).then(() => toast('오답노트에서 지웠습니다'), () => toast('저장에 실패했습니다')); break;
+    case 'clearNoteItem': clearNotes(b.dataset.code, id, [b.dataset.q]).then(() => toast('오답노트에서 지웠습니다'), clearFail); break;
     case 'clearTestNotes': { const t0 = getTest(id); if (!confirm(recName({ code: b.dataset.code }) + ' 학생의 \'' + (t0 ? t0.title : '삭제된 테스트') + '\' 오답을 모두 지울까요?')) break;
-      clearNotes(b.dataset.code, id).then(() => toast('오답을 지웠습니다'), () => toast('저장에 실패했습니다')); break; }
+      clearNotes(b.dataset.code, id).then(() => toast('오답을 지웠습니다'), clearFail); break; }
     case 'clearStudentNotes': { const code = b.dataset.code, n = buildNotes(S.records)[code] || {}, ids = Object.keys(n).filter(tid => Object.keys(n[tid]).length);
       if (!confirm(recName({ code }) + ' 학생의 오답노트를 전부 지울까요? (테스트 ' + ids.length + '개)')) break;
-      Promise.all(ids.map(tid => clearNotes(code, tid))).then(() => toast('오답노트를 비웠습니다'), () => toast('저장에 실패했습니다')); break; }
+      Promise.all(ids.map(tid => clearNotes(code, tid))).then(() => toast('오답노트를 비웠습니다'), clearFail); break; }
     case 'toggleNoteList': { const k = b.dataset.code + '|' + id; S.noteOpenCode = S.noteOpenCode === k ? null : k; drawNotes(); break; }
     case 'discardSaved': if (confirm('풀던 시험을 그만할까요? 여기까지 작성한 답안이 채점되어 기록됩니다.')) discardSaved(); break;
     case 'gAddQ': S.gEdit.questions.push(newGQ()); drawGForm(); { const qs = document.querySelectorAll('#gForm textarea'); if (qs.length) qs[qs.length - 1].focus(); } break;
